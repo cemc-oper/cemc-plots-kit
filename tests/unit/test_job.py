@@ -68,8 +68,9 @@ class TestRunJob:
         config = _make_job_config(tmp_path, "cn.t2m", start_time, forecast_time, system_name)
         output = tmp_path / "output" / get_output_image_file_name(config)
         output.parent.mkdir()
-        output.write_bytes(b"previous complete image")
         figure = plt.figure()
+        figure.savefig(output)
+        previous = output.read_bytes()
         closed = []
 
         class FailingPanel:
@@ -83,7 +84,8 @@ class TestRunJob:
         monkeypatch.setattr("cemc_plots_kit.job.run_plot", lambda **kwargs: FailingPanel())
         with pytest.raises(error_type, match="save failed"):
             run_job(config, data_source=object())
-        assert output.read_bytes() == b"previous complete image"
+        assert output.read_bytes() == previous
+        assert plt.imread(output).size > 0
         assert list(output.parent.glob(".*.tmp.png")) == []
         assert closed == [True]
         assert plt.fignum_exists(figure.number)
@@ -152,14 +154,14 @@ class TestRunJob:
 
     def test_run_job_recipe(self, mock_data_source, tmp_path, start_time, forecast_time, system_name):
         job_config = _make_job_config(tmp_path, "cn.t2m", start_time, forecast_time, system_name)
-
+        open_figures = plt.get_fignums()
         output_file_list = run_job(job_config)
 
         assert len(output_file_list) == 1
         output_file = output_file_list[0]
         assert output_file == Path(tmp_path, "output", "cn_t2m_2024070100_024.png")
-        assert output_file.exists()
-        assert output_file.stat().st_size > 0
+        assert plt.imread(output_file).size > 0
+        assert plt.get_fignums() == open_figures
         assert len(mock_data_source.workflow_requests) == 1
         assert mock_data_source.workflow_requests[0].key.parameter_id == "cedarkit.t2m"
 
@@ -212,9 +214,11 @@ class TestRunJob:
         config = _make_job_config(tmp_path, "cn.ens_t2m", start_time, forecast_time,
                                   system_name, plot_params={"member_ids": ["m01", "m02"],
                                                             "control_id": "ctl"})
+        open_figures = plt.get_fignums()
         outputs = run_job(config, data_source=source)
         assert len(outputs) == 1
-        assert outputs[0].exists() and outputs[0].stat().st_size > 0
+        assert plt.imread(outputs[0]).size > 0
+        assert plt.get_fignums() == open_figures
         assert "member_ids_m01-m02" in outputs[0].name
         assert {(request.key.query.to_dict().get("member"), request.key.query.to_dict().get("member_role"))
                 for request in source.workflow_requests} == {(None, "control"), (1, "perturbation"), (2, "perturbation")}
