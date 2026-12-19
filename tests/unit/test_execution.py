@@ -86,24 +86,41 @@ def test_missing_field_is_skipped_and_recorded(tmp_path, monkeypatch, task_yaml)
     assert {item["reason"] for item in result["results"]} == {"field_missing"}
 
 
-@pytest.mark.parametrize("missing", [True, False])
-def test_workflow_read_errors_keep_root_detail_and_node(tmp_path, monkeypatch, missing, task_yaml):
+@pytest.mark.parametrize(
+    ("cause", "category", "status"),
+    [
+        (reki.QueryError("no_match"), "field_missing", "skipped"),
+        (reki.QueryError("multiple_matches"), "multiple_matches", "failed"),
+        (reki.QueryError("multiple_variables"), "multiple_variables", "failed"),
+        (reki.SourceError("decode_failed"), "decode_failed", "failed"),
+    ],
+)
+def test_workflow_read_errors_keep_root_detail_and_node(
+    tmp_path, monkeypatch, cause, category, status, task_yaml
+):
     path = tmp_path / "task.yaml"
     path.write_text(task_yaml, encoding="utf-8")
-    cause = reki.QueryError("no_match") if missing else reki.SourceError("decode_failed")
+    providers = []
 
-    def failing_job(config, **kwargs):
+    def failing_job(config, *, data_source, **kwargs):
+        providers.append(data_source)
         raise PlanExecutionError("temperature", "cn.t2m", "recipe.yaml:12", "read failed", cause=cause)
 
     monkeypatch.setattr("cemc_plots_kit.execution.run_job", failing_job)
-    if missing:
+    if status == "skipped":
         result = run_task_spec(load_task_spec(path), task_file=path)
         assert result["status"] == "partial"
     else:
-        with pytest.raises(TaskExecutionError, match="decode_failed"):
+        with pytest.raises(TaskExecutionError, match=category):
             run_task_spec(load_task_spec(path), task_file=path)
     manifest = json.loads((tmp_path / "output/task-manifest.json").read_text())
+    assert len(providers) == len(manifest["results"]) == 2
+    assert providers[0] is providers[1]
+    with pytest.raises(RuntimeError, match="closed"):
+        providers[0].check_many(())
     for item in manifest["results"]:
+        assert item["status"] == status
+        assert item["error"]["code"] == category
         assert item["error"]["detail"]["code"] == cause.code
         assert item["workflow_error"]["node_id"] == "temperature"
 
@@ -132,6 +149,8 @@ def test_shared_reads_reuses_one_provider_and_can_be_disabled(tmp_path, monkeypa
     assert len(providers) == 2
     assert providers[0] is providers[1]
     assert shared["sharing"]["shared_reads"] is True
+    with pytest.raises(RuntimeError, match="closed"):
+        providers[0].check_many(())
 
     providers.clear()
     path.write_text(task_yaml.replace("missing: skip", "missing: skip, shared_reads: false"), encoding="utf-8")
